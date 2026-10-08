@@ -1,9 +1,0 @@
-{
-  "/_not-found/page": "app/_not-found/page.js",
-  "/page": "app/page.js",
-  "/dashboard/conciliacao/page": "app/dashboard/conciliacao/page.js",
-  "/dashboard/pagar/page": "app/dashboard/pagar/page.js",
-  "/dashboard/page": "app/dashboard/page.js",
-  "/dashboard/receber/page": "app/dashboard/receber/page.js",
-  "/dashboard/dre/page": "app/dashboard/dre/page.js"
-}
