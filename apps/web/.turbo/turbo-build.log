@@ -1,0 +1,34 @@
+
+> @fluxofast/web@0.1.0 build /home/brago/ws/fluxofast/apps/web
+> next build
+
+   ▲ Next.js 15.1.7
+
+   Creating an optimized production build ...
+ ✓ Compiled successfully
+   Linting and checking validity of types ...
+   Collecting page data ...
+   Generating static pages (0/9) ...
+   Generating static pages (2/9) 
+   Generating static pages (4/9) 
+   Generating static pages (6/9) 
+ ✓ Generating static pages (9/9)
+   Finalizing page optimization ...
+   Collecting build traces ...
+
+Route (app)                              Size     First Load JS
+┌ ○ /                                    2.3 kB          112 kB
+├ ○ /_not-found                          982 B           106 kB
+├ ○ /dashboard                           2.49 kB         112 kB
+├ ○ /dashboard/conciliacao               2.64 kB         108 kB
+├ ○ /dashboard/dre                       3.78 kB         109 kB
+├ ○ /dashboard/pagar                     4.89 kB         110 kB
+└ ○ /dashboard/receber                   4.54 kB         110 kB
++ First Load JS shared by all            105 kB
+  ├ chunks/715-72cf226ff2eb20fb.js       50.4 kB
+  ├ chunks/e67787ec-4e8af8fa7d0b810e.js  53 kB
+  └ other shared chunks (total)          1.9 kB
+
+
+○  (Static)  prerendered as static content
+

@@ -1,0 +1,258 @@
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum UserRole {
+  CLIENTE
+  CONSULTOR
+  GESTOR
+}
+
+enum FlowType {
+  ENTRADA
+  SAIDA
+  TRANSFERENCIA
+}
+
+enum TitleStatus {
+  PENDENTE
+  VENCIDO
+  PAGO_PARCIAL
+  PAGO
+  CANCELADO
+}
+
+enum ReceivableStatus {
+  PENDENTE
+  VENCIDO
+  RECEBIDO_PARCIAL
+  RECEBIDO
+  CANCELADO
+}
+
+enum CostClassification {
+  F    // Fixo
+  V    // Variável
+  CMV  // Custo Mercadoria Vendida
+  REC  // Receita
+  DED  // Dedução
+  RNO  // Receita Não-Operacional
+  INV  // Investimento
+}
+
+enum CashOrigin {
+  MANUAL
+  CONTAS_PAGAR
+  CONTAS_RECEBER
+  EXTRATO_OFX
+  TRANSFERENCIA
+}
+
+// 1. Whitelist de Acesso Controlado (Gerenciada pelo Desenvolvedor)
+model AllowedUser {
+  id         String    @id @default(uuid()) @db.Uuid
+  email      String    @unique @db.VarChar(255)
+  fullName   String    @map("full_name") @db.VarChar(255)
+  role       UserRole  @default(CLIENTE)
+  tenantId   String?   @map("tenant_id") @db.Uuid
+  tenant     Tenant?   @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt  DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("allowed_users")
+}
+
+// 2. Tenants (Empresas / Clientes)
+model Tenant {
+  id           String            @id @default(uuid()) @db.Uuid
+  companyName  String            @map("company_name") @db.VarChar(255)
+  tradeName    String?           @map("trade_name") @db.VarChar(255)
+  documentCnpj String?           @unique @map("document_cnpj") @db.VarChar(20)
+  isActive     Boolean           @default(true) @map("is_active")
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime          @updatedAt @map("updated_at") @db.Timestamptz
+
+  allowedUsers AllowedUser[]
+  profiles     Profile[]
+  consultants  ConsultantClient[]
+  bankAccounts BankAccount[]
+  chartOfAccounts ChartOfAccount[]
+  accountsPayable AccountPayable[]
+  accountsReceivable AccountReceivable[]
+  cashFlowEntries CashFlowEntry[]
+
+  @@map("tenants")
+}
+
+// 3. Perfis sincronizados com auth.users
+model Profile {
+  id         String     @id @db.Uuid
+  email      String     @unique @db.VarChar(255)
+  fullName   String     @map("full_name") @db.VarChar(255)
+  role       UserRole   @default(CLIENTE)
+  tenantId   String?    @map("tenant_id") @db.Uuid
+  tenant     Tenant?    @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+  avatarUrl  String?    @map("avatar_url")
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt  DateTime   @updatedAt @map("updated_at") @db.Timestamptz
+
+  assignedClients ConsultantClient[] @relation("ConsultantProfiles")
+
+  @@map("profiles")
+}
+
+// 4. Atribuição Consultor -> Múltiplos Clientes
+model ConsultantClient {
+  id           String    @id @default(uuid()) @db.Uuid
+  consultantId String    @map("consultant_id") @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  assignedAt   DateTime  @default(now()) @map("assigned_at") @db.Timestamptz
+
+  consultant   Profile   @relation("ConsultantProfiles", fields: [consultantId], references: [id], onDelete: Cascade)
+  tenant       Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([consultantId, tenantId])
+  @@map("consultant_clients")
+}
+
+// 5. Contas Bancárias
+model BankAccount {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  bankName       String    @map("bank_name") @db.VarChar(100)
+  accountNumber  String?   @map("account_number") @db.VarChar(50)
+  agency         String?   @db.VarChar(50)
+  initialBalance Decimal   @default(0.00) @map("initial_balance") @db.Decimal(15, 2)
+  currentBalance Decimal   @default(0.00) @map("current_balance") @db.Decimal(15, 2)
+  initialDate    DateTime  @map("initial_date") @db.Date
+  isActive       Boolean   @default(true) @map("is_active")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  payables       AccountPayable[]
+  receivables    AccountReceivable[]
+  cashEntries    CashFlowEntry[]
+
+  @@map("bank_accounts")
+}
+
+// 6. Plano de Contas (Hierarquia DRE)
+model ChartOfAccount {
+  id              String             @id @default(uuid()) @db.Uuid
+  tenantId        String             @map("tenant_id") @db.Uuid
+  code            String             @db.VarChar(50)
+  name            String             @db.VarChar(255)
+  flowType        FlowType           @map("flow_type")
+  dreGroup        String             @map("dre_group") @db.VarChar(100)
+  classification  CostClassification @default(F)
+  isFixedCost     Boolean            @default(true) @map("is_fixed_cost")
+  isActive        Boolean            @default(true) @map("is_active")
+  createdAt       DateTime           @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime           @updatedAt @map("updated_at") @db.Timestamptz
+
+  tenant          Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  payables        AccountPayable[]
+  receivables     AccountReceivable[]
+  cashEntries     CashFlowEntry[]
+
+  @@unique([tenantId, code])
+  @@map("chart_of_accounts")
+}
+
+// 7. Contas a Pagar
+model AccountPayable {
+  id                 String          @id @default(uuid()) @db.Uuid
+  tenantId           String          @map("tenant_id") @db.Uuid
+  supplierName       String          @map("supplier_name") @db.VarChar(255)
+  description        String?
+  originalAmount     Decimal         @map("original_amount") @db.Decimal(15, 2)
+  paidAmount         Decimal         @default(0.00) @map("paid_amount") @db.Decimal(15, 2)
+  dueDate            DateTime        @map("due_date") @db.Date
+  competenceDate     DateTime        @map("competence_date") @db.Date
+  paymentDate        DateTime?       @map("payment_date") @db.Date
+  status             TitleStatus     @default(PENDENTE)
+  chartOfAccountId   String?         @map("chart_of_account_id") @db.Uuid
+  bankAccountId      String?         @map("bank_account_id") @db.Uuid
+  cashFlowEntryId    String?         @unique @map("cash_flow_entry_id") @db.Uuid
+  attachmentUrl      String?         @map("attachment_url")
+  notes              String?
+  createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+
+  tenant             Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  chartOfAccount     ChartOfAccount? @relation(fields: [chartOfAccountId], references: [id], onDelete: SetNull)
+  bankAccount        BankAccount?    @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+  cashFlowEntry      CashFlowEntry?  @relation("PayableToCashFlow", fields: [cashFlowEntryId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, dueDate])
+  @@index([tenantId, status])
+  @@map("accounts_payable")
+}
+
+// 8. Contas a Receber Futura
+model AccountReceivable {
+  id                 String           @id @default(uuid()) @db.Uuid
+  tenantId           String           @map("tenant_id") @db.Uuid
+  customerName       String           @map("customer_name") @db.VarChar(255)
+  documentNumber     String?          @map("document_number") @db.VarChar(100)
+  description        String?
+  expectedAmount     Decimal          @map("expected_amount") @db.Decimal(15, 2)
+  receivedAmount     Decimal          @default(0.00) @map("received_amount") @db.Decimal(15, 2)
+  dueDate            DateTime         @map("due_date") @db.Date
+  competenceDate     DateTime         @map("competence_date") @db.Date
+  receiptDate        DateTime?        @map("receipt_date") @db.Date
+  status             ReceivableStatus @default(PENDENTE)
+  chartOfAccountId   String?          @map("chart_of_account_id") @db.Uuid
+  bankAccountId      String?          @map("bank_account_id") @db.Uuid
+  cashFlowEntryId    String?          @unique @map("cash_flow_entry_id") @db.Uuid
+  attachmentUrl      String?          @map("attachment_url")
+  notes              String?
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz
+
+  tenant             Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  chartOfAccount     ChartOfAccount?  @relation(fields: [chartOfAccountId], references: [id], onDelete: SetNull)
+  bankAccount        BankAccount?     @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+  cashFlowEntry      CashFlowEntry?   @relation("ReceivableToCashFlow", fields: [cashFlowEntryId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, dueDate])
+  @@index([tenantId, status])
+  @@map("accounts_receivable")
+}
+
+// 9. Lançamentos de Fluxo de Caixa Realizado
+model CashFlowEntry {
+  id                 String          @id @default(uuid()) @db.Uuid
+  tenantId           String          @map("tenant_id") @db.Uuid
+  bankAccountId      String          @map("bank_account_id") @db.Uuid
+  chartOfAccountId   String?         @map("chart_of_account_id") @db.Uuid
+  type               FlowType
+  amount             Decimal         @db.Decimal(15, 2)
+  cashDate           DateTime        @map("cash_date") @db.Date
+  adjustedDate       DateTime        @map("adjusted_date") @db.Date
+  competenceDate     DateTime?       @map("competence_date") @db.Date
+  originalDueDate    DateTime?       @map("original_due_date") @db.Date
+  isReconciled       Boolean         @default(true) @map("is_reconciled")
+  description        String
+  origin             CashOrigin      @default(MANUAL)
+  notes              String?
+  createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+
+  tenant             Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  bankAccount        BankAccount     @relation(fields: [bankAccountId], references: [id], onDelete: Restrict)
+  chartOfAccount     ChartOfAccount? @relation(fields: [chartOfAccountId], references: [id], onDelete: SetNull)
+  payableOrigin      AccountPayable? @relation("PayableToCashFlow")
+  receivableOrigin   AccountReceivable? @relation("ReceivableToCashFlow")
+
+  @@index([tenantId, cashDate])
+  @@index([tenantId, chartOfAccountId])
+  @@map("cash_flow_entries")
+}

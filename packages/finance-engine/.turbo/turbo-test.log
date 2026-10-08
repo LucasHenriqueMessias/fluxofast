@@ -1,0 +1,14 @@
+
+> @fluxofast/finance-engine@0.1.0 test /home/brago/ws/fluxofast/packages/finance-engine
+> vitest run
+
+
+ RUN  v3.2.7 /home/brago/ws/fluxofast/packages/finance-engine
+
+ ✓ src/dre.test.ts (1 test) 5ms
+
+ Test Files  1 passed (1)
+      Tests  1 passed (1)
+   Start at  11:06:31
+   Duration  812ms (transform 80ms, setup 0ms, collect 70ms, tests 5ms, environment 0ms, prepare 114ms)
+
