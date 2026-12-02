@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { clearSessionCookie } from '@/lib/auth';
 
 export async function POST() {
   try {
@@ -8,10 +9,13 @@ export async function POST() {
       'UPDATE auth.users SET password_hash = NULL, first_access_completed = false;'
     );
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       success: true,
-      message: 'Todas as senhas foram resetadas. Todos os usuários agora solicitarão senha no primeiro acesso.',
+      message: 'Todas as senhas foram resetadas. O sistema solicitará nova senha no primeiro acesso com Bcrypt (12 rounds).',
     });
+
+    clearSessionCookie(response);
+    return response;
   } catch (error: any) {
     console.error('Erro ao resetar senhas de teste:', error);
     return NextResponse.json(

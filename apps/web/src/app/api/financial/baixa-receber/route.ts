@@ -1,7 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { getSessionUser } from '@/lib/auth';
 
 export async function POST(request: NextRequest) {
+  // 1. Verificação Criptográfica de Sessão (Zero Trust)
+  const sessionUser = await getSessionUser(request);
+  if (!sessionUser) {
+    return NextResponse.json(
+      { message: 'Acesso negado: Sessão não encontrada ou expirada.' },
+      { status: 401 }
+    );
+  }
+
+  // 2. Bloqueio de mutação para papéis Read-Only (CONSULTOR)
+  if (sessionUser.role === 'CONSULTOR') {
+    return NextResponse.json(
+      { message: 'Acesso negado: Consultores possuem perfil estritamente de leitura (Read-Only) e não podem liquidar títulos.' },
+      { status: 403 }
+    );
+  }
+
   const client = await getDbPool().connect();
   try {
     const body = await request.json();
@@ -14,9 +32,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // 3. Validação de Fronteira Multi-Tenant para CLIENTE
+    if (sessionUser.role === 'CLIENTE' && tenantId !== sessionUser.tenant_id) {
+      return NextResponse.json(
+        { message: 'Acesso negado: Você não pode realizar baixas em outra empresa.' },
+        { status: 403 }
+      );
+    }
+
     await client.query('BEGIN');
 
-    // 1. Busca o título de contas a receber
+    // 4. Busca o título de contas a receber com bloqueio de concorrência
     const receivableRes = await client.query(
       'SELECT * FROM public.accounts_receivable WHERE id = $1 AND tenant_id = $2 FOR UPDATE',
       [receivableId, tenantId]
@@ -35,7 +61,7 @@ export async function POST(request: NextRequest) {
     const targetBankId = bankAccountId || receivable.bank_account_id;
     const effectiveDate = receiptDate || new Date().toISOString().split('T')[0];
 
-    // 2. Insere lançamento no Fluxo de Caixa Realizado
+    // 5. Insere lançamento no Fluxo de Caixa Realizado (Conciliação Atômica)
     const cashEntryRes = await client.query(
       `INSERT INTO public.cash_flow_entries (
         id, tenant_id, bank_account_id, chart_of_account_id, 
@@ -61,7 +87,7 @@ export async function POST(request: NextRequest) {
 
     const cashEntryId = cashEntryRes.rows[0].id;
 
-    // 3. Atualiza o status do contas a receber para RECEBIDO
+    // 6. Atualiza o status do contas a receber para RECEBIDO
     await client.query(
       `UPDATE public.accounts_receivable
        SET status = 'RECEBIDO',
@@ -74,7 +100,7 @@ export async function POST(request: NextRequest) {
       [effectiveReceived, effectiveDate, targetBankId, cashEntryId, receivableId]
     );
 
-    // 4. Credita o saldo da conta bancária
+    // 7. Credita o saldo da conta bancária
     if (targetBankId) {
       await client.query(
         `UPDATE public.bank_accounts

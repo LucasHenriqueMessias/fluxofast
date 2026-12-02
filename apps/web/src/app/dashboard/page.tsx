@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
-import { useSearchParams } from 'next/navigation';
 import { 
   ArrowDownCircle, 
   ArrowUpCircle, 
@@ -15,7 +14,7 @@ import {
   Building2,
   RefreshCw
 } from 'lucide-react';
-import { UserRole } from '@fluxofast/types';
+import { useSession } from '@/lib/SessionContext';
 
 interface BankAccount {
   id: string;
@@ -48,20 +47,16 @@ interface FinancialData {
 }
 
 function DashboardOverviewContent() {
-  const searchParams = useSearchParams();
-  const currentRole = (searchParams.get('role') as UserRole) || 'CLIENTE';
-  const tenantId = searchParams.get('tenantId') || '11111111-1111-1111-1111-111111111111';
-  const email = searchParams.get('email') || '';
-
-  const isReadOnly = currentRole === 'CONSULTOR' || currentRole === 'GESTOR';
+  const { role: currentRole, selectedTenantId: tenantId, isReadOnly, selectedTenant } = useSession();
 
   const [data, setData] = useState<FinancialData | null>(null);
   const [loading, setLoading] = useState(true);
 
   const fetchData = async () => {
+    if (!tenantId) return;
     setLoading(true);
     try {
-      const res = await fetch(`/api/financial/data?tenantId=${tenantId}&email=${encodeURIComponent(email)}`);
+      const res = await fetch(`/api/financial/data?tenantId=${tenantId}`);
       if (res.ok) {
         const json = await res.json();
         setData(json);
@@ -75,19 +70,30 @@ function DashboardOverviewContent() {
 
   useEffect(() => {
     fetchData();
-  }, [tenantId, email]);
+  }, [tenantId]);
 
-  const queryParams = new URLSearchParams();
-  queryParams.set('tenantId', tenantId);
-  queryParams.set('role', currentRole);
-  if (email) queryParams.set('email', email);
-  const qs = queryParams.toString();
-
-  if (loading || !data) {
+  if (loading) {
     return (
-      <div className="flex items-center justify-center p-16 text-slate-400 gap-2">
-        <RefreshCw className="h-5 w-5 animate-spin text-emerald-400" />
-        <span>Carregando dados financeiros isolados da empresa...</span>
+      <div className="flex items-center justify-center h-64 text-slate-400">
+        <div className="flex flex-col items-center gap-3">
+          <div className="h-8 w-8 animate-spin rounded-full border-2 border-emerald-500 border-t-transparent" />
+          <p className="text-sm font-medium">Carregando dados financeiros autorizados...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="rounded-2xl border border-red-500/20 bg-red-500/10 p-6 text-center text-red-400">
+        <p className="font-semibold">Erro ao carregar dados do tenant.</p>
+        <button
+          onClick={fetchData}
+          className="mt-3 inline-flex items-center gap-2 rounded-xl bg-slate-800 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-700"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Tentar Novamente
+        </button>
       </div>
     );
   }
@@ -95,30 +101,30 @@ function DashboardOverviewContent() {
   const { tenant, bankAccounts, metrics } = data;
 
   return (
-    <div className="space-y-8 animate-fade-in">
-      {/* Banner de Modo Somente Leitura se aplicável */}
+    <div className="space-y-6">
+      {/* Banner de Aviso de Perfil Restrito (Consultor/Gestor) */}
       {isReadOnly && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
+        <div className="flex items-center justify-between rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 text-amber-300">
           <div className="flex items-center gap-3">
-            <ShieldAlert className="h-5 w-5 text-amber-400 shrink-0" />
+            <ShieldAlert className="h-5 w-5 shrink-0" />
             <div>
-              <h4 className="text-sm font-semibold text-amber-200">
-                Visualização do {currentRole} para a empresa: <strong className="text-white">{tenant.trade_name}</strong>
-              </h4>
-              <p className="text-xs text-amber-400/80">
-                Você possui permissão de leitura analítica. Edição e conciliação bancária são exclusivas do perfil Cliente desta empresa.
+              <p className="text-xs font-bold uppercase tracking-wider">
+                Acesso Restrito: Modo Somente Leitura ({currentRole})
+              </p>
+              <p className="text-xs text-amber-300/80 mt-0.5">
+                Você pode auditar e analisar todas as tabelas e relatórios, mas ações de inserção ou liquidação de títulos estão desativadas.
               </p>
             </div>
           </div>
         </div>
       )}
 
-      {/* Título e Ações */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      {/* Cabeçalho da Empresa */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">
-            <Building2 className="h-4 w-4" />
-            <span>Dados Exclusivos: {tenant.company_name}</span>
+          <div className="flex items-center gap-2 text-xs text-emerald-400 font-semibold uppercase tracking-wider mb-1">
+            <Building2 className="h-3.5 w-3.5" />
+            <span>{tenant.trade_name} • CNPJ: {tenant.document_cnpj}</span>
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight text-white">
             Painel Financeiro & Tesouraria
@@ -130,13 +136,13 @@ function DashboardOverviewContent() {
 
         <div className="flex items-center gap-2">
           <Link
-            href={`/dashboard/pagar?status=PENDENTE&${qs}`}
+            href="/dashboard/pagar?status=PENDENTE"
             className="rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700 hover:text-white transition-colors"
           >
             Ver Vencimentos ({data.payables.filter(p => p.status !== 'PAGO').length})
           </Link>
           <Link
-            href={`/dashboard/dre?${qs}`}
+            href="/dashboard/dre"
             className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-emerald-600/20 hover:bg-emerald-500 transition-colors"
           >
             Ver DRE Completo
@@ -242,7 +248,7 @@ function DashboardOverviewContent() {
       {/* Links para Módulos */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
         <Link 
-          href={`/dashboard/pagar?${qs}`}
+          href="/dashboard/pagar"
           className="rounded-2xl border border-slate-800 bg-slate-900/40 p-5 hover:bg-slate-800/40 transition-colors flex items-center justify-between group"
         >
           <div>
@@ -257,7 +263,7 @@ function DashboardOverviewContent() {
         </Link>
 
         <Link 
-          href={`/dashboard/receber?${qs}`}
+          href="/dashboard/receber"
           className="rounded-2xl border border-slate-800 bg-slate-900/40 p-5 hover:bg-slate-800/40 transition-colors flex items-center justify-between group"
         >
           <div>

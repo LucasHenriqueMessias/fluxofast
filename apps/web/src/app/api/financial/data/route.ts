@@ -1,57 +1,91 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { getSessionUser } from '@/lib/auth';
 
 export async function GET(request: NextRequest) {
   try {
-    const { searchParams } = new URL(request.url);
-    const tenantId = searchParams.get('tenantId');
-    const email = searchParams.get('email')?.trim().toLowerCase();
+    // 1. Verificação Criptográfica de Sessão (Zero Trust)
+    const sessionUser = await getSessionUser(request);
 
-    if (!tenantId) {
+    if (!sessionUser) {
       return NextResponse.json(
-        { message: 'Parâmetro tenantId é obrigatório.' },
+        { message: 'Acesso negado: Sessão não encontrada ou expirada. Efetue login novamente.' },
+        { status: 401 }
+      );
+    }
+
+    const { searchParams } = new URL(request.url);
+    const requestedTenantId = searchParams.get('tenantId');
+
+    const pool = getDbPool();
+    let effectiveTenantId: string;
+
+    // 2. Validação Rigorosa de Autorização por Papel (RBAC)
+    if (sessionUser.role === 'CLIENTE') {
+      // CLIENTE: É terminantemente proibido acessar qualquer tenant que não seja o seu
+      if (requestedTenantId && requestedTenantId !== sessionUser.tenant_id) {
+        return NextResponse.json(
+          { message: 'Acesso negado: Tentativa de violação de fronteira multi-tenant. Você não pode visualizar dados de outra empresa.' },
+          { status: 403 }
+        );
+      }
+      effectiveTenantId = sessionUser.tenant_id!;
+    } else if (sessionUser.role === 'CONSULTOR') {
+      // CONSULTOR: Pode acessar apenas os clientes expressamente atribuídos a ele
+      if (!requestedTenantId) {
+        // Busca o primeiro cliente atribuído caso não especificado
+        const firstClient = await pool.query(
+          'SELECT tenant_id FROM public.consultant_clients WHERE consultant_id = $1 LIMIT 1',
+          [sessionUser.id]
+        );
+        if (firstClient.rows.length === 0) {
+          return NextResponse.json(
+            { message: 'Nenhuma empresa cliente atribuída à sua consultoria.' },
+            { status: 403 }
+          );
+        }
+        effectiveTenantId = firstClient.rows[0].tenant_id;
+      } else {
+        const checkAssigned = await pool.query(
+          'SELECT 1 FROM public.consultant_clients WHERE consultant_id = $1 AND tenant_id = $2',
+          [sessionUser.id, requestedTenantId]
+        );
+        if (checkAssigned.rows.length === 0) {
+          return NextResponse.json(
+            { message: 'Acesso negado: Esta empresa não está atribuída à sua consultoria.' },
+            { status: 403 }
+          );
+        }
+        effectiveTenantId = requestedTenantId;
+      }
+    } else if (sessionUser.role === 'GESTOR') {
+      // GESTOR: Acesso executivo de leitura
+      if (!requestedTenantId) {
+        const firstTenant = await pool.query(
+          'SELECT id FROM public.tenants WHERE is_active = true ORDER BY trade_name ASC LIMIT 1'
+        );
+        effectiveTenantId = firstTenant.rows[0]?.id;
+      } else {
+        effectiveTenantId = requestedTenantId;
+      }
+    } else {
+      return NextResponse.json(
+        { message: 'Papel de usuário não reconhecido.' },
+        { status: 403 }
+      );
+    }
+
+    if (!effectiveTenantId) {
+      return NextResponse.json(
+        { message: 'Inquilino não identificado.' },
         { status: 400 }
       );
     }
 
-    const pool = getDbPool();
-
-    // 1. Verificação de Segurança Multi-Tenant se email for fornecido
-    if (email) {
-      const userRes = await pool.query(
-        'SELECT id, role, tenant_id FROM public.profiles WHERE LOWER(email) = $1',
-        [email]
-      );
-
-      if (userRes.rows.length > 0) {
-        const user = userRes.rows[0];
-
-        if (user.role === 'CLIENTE' && user.tenant_id !== tenantId) {
-          return NextResponse.json(
-            { message: 'Acesso negado: Você não tem permissão para visualizar dados de outra empresa.' },
-            { status: 403 }
-          );
-        }
-
-        if (user.role === 'CONSULTOR') {
-          const checkAssigned = await pool.query(
-            'SELECT 1 FROM public.consultant_clients WHERE consultant_id = $1 AND tenant_id = $2',
-            [user.id, tenantId]
-          );
-          if (checkAssigned.rows.length === 0) {
-            return NextResponse.json(
-              { message: 'Acesso negado: Esta empresa não está atribuída à sua consultoria.' },
-              { status: 403 }
-            );
-          }
-        }
-      }
-    }
-
-    // 2. Busca informações do Tenant
+    // 3. Busca informações do Tenant autorizado
     const tenantRes = await pool.query(
       'SELECT id, company_name, trade_name, document_cnpj FROM public.tenants WHERE id = $1',
-      [tenantId]
+      [effectiveTenantId]
     );
 
     if (tenantRes.rows.length === 0) {
@@ -63,16 +97,16 @@ export async function GET(request: NextRequest) {
 
     const tenant = tenantRes.rows[0];
 
-    // 3. Busca Contas Bancárias vinculadas ESTRITAMENTE a este tenant
+    // 4. Busca Contas Bancárias vinculadas ESTRITAMENTE a este tenant
     const banksRes = await pool.query(
       `SELECT id, bank_name, agency, account_number, current_balance, initial_balance, is_active
        FROM public.bank_accounts
        WHERE tenant_id = $1 AND is_active = true
        ORDER BY bank_name ASC`,
-      [tenantId]
+      [effectiveTenantId]
     );
 
-    // 4. Busca Contas a Pagar deste tenant
+    // 5. Busca Contas a Pagar deste tenant
     const payablesRes = await pool.query(
       `SELECT 
          p.id,
@@ -90,10 +124,10 @@ export async function GET(request: NextRequest) {
        LEFT JOIN public.chart_of_accounts c ON p.chart_of_account_id = c.id
        WHERE p.tenant_id = $1
        ORDER BY p.due_date ASC`,
-      [tenantId]
+      [effectiveTenantId]
     );
 
-    // 5. Busca Contas a Receber deste tenant
+    // 6. Busca Contas a Receber deste tenant
     const receivablesRes = await pool.query(
       `SELECT 
          r.id,
@@ -112,10 +146,10 @@ export async function GET(request: NextRequest) {
        LEFT JOIN public.chart_of_accounts c ON r.chart_of_account_id = c.id
        WHERE r.tenant_id = $1
        ORDER BY r.due_date ASC`,
-      [tenantId]
+      [effectiveTenantId]
     );
 
-    // 6. Busca Lançamentos de Fluxo de Caixa Realizado deste tenant
+    // 7. Busca Lançamentos de Fluxo de Caixa Realizado deste tenant
     const cashFlowRes = await pool.query(
       `SELECT 
          cf.id,
@@ -132,10 +166,9 @@ export async function GET(request: NextRequest) {
        LEFT JOIN public.chart_of_accounts c ON cf.chart_of_account_id = c.id
        WHERE cf.tenant_id = $1
        ORDER BY cf.cash_date DESC`,
-      [tenantId]
+      [effectiveTenantId]
     );
 
-    // Métricas calculadas para o dashboard
     const bankAccounts = banksRes.rows;
     const payables = payablesRes.rows;
     const receivables = receivablesRes.rows;

@@ -123,7 +123,7 @@ export default function LoginPage() {
 
       setTimeout(() => {
         const user = data.user;
-        router.push(`/dashboard?role=${user.role}&tenantId=${user.tenant_id || ''}`);
+        router.push("/dashboard");
       }, 1200);
     } catch (err: any) {
       console.error(err);
@@ -161,7 +161,7 @@ export default function LoginPage() {
 
       setTimeout(() => {
         const user = data.user;
-        router.push(`/dashboard?role=${user.role}&tenantId=${user.tenant_id || ''}`);
+        router.push("/dashboard");
       }, 1000);
     } catch (err: any) {
       console.error(err);

@@ -12,9 +12,11 @@ import {
   Lock,
   Building2,
   RefreshCw,
-  Filter
+  Filter,
+  Plus,
+  BookOpen
 } from 'lucide-react';
-import { UserRole } from '@fluxofast/types';
+import { useSession } from '@/lib/SessionContext';
 
 interface ReceivableItem {
   id: string;
@@ -36,17 +38,24 @@ interface BankAccount {
   current_balance: string | number;
 }
 
+interface CategoryItem {
+  id: string;
+  code: string;
+  name: string;
+  flow_type: string;
+  dre_group: string;
+  is_active: boolean;
+}
+
 function ContasAReceberContent() {
   const searchParams = useSearchParams();
-  const currentRole = (searchParams.get('role') as UserRole) || 'CLIENTE';
-  const tenantId = searchParams.get('tenantId') || '11111111-1111-1111-1111-111111111111';
-  const email = searchParams.get('email') || '';
   const initialStatusFilter = searchParams.get('status') || 'TODOS';
 
-  const isReadOnly = currentRole === 'CONSULTOR' || currentRole === 'GESTOR';
+  const { role: currentRole, selectedTenantId: tenantId, isReadOnly, selectedTenant } = useSession();
 
   const [receivables, setReceivables] = useState<ReceivableItem[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [companyName, setCompanyName] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
 
@@ -62,17 +71,48 @@ function ContasAReceberContent() {
   const [isSubmittingBaixa, setIsSubmittingBaixa] = useState(false);
   const [isSuccessModal, setIsSuccessModal] = useState(false);
 
+  // Modal de Criação de Novo Título
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [newCustomerName, setNewCustomerName] = useState('');
+  const [newDocumentNumber, setNewDocumentNumber] = useState('');
+  const [newDescription, setNewDescription] = useState('');
+  const [newExpectedAmount, setNewExpectedAmount] = useState('');
+  const [newDueDate, setNewDueDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newCompetenceDate, setNewCompetenceDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newCategoryId, setNewCategoryId] = useState('');
+  const [newBankAccountId, setNewBankAccountId] = useState('');
+  const [isSubmittingCreate, setIsSubmittingCreate] = useState(false);
+  const [createErrorMsg, setCreateErrorMsg] = useState('');
+
+  // Carrega dados específicos do Tenant da Sessão
   const loadData = async () => {
+    if (!tenantId) return;
     setLoading(true);
     try {
-      const res = await fetch(`/api/financial/data?tenantId=${tenantId}&email=${encodeURIComponent(email)}`);
-      if (res.ok) {
-        const json = await res.json();
+      const [resFin, resCat] = await Promise.all([
+        fetch(`/api/financial/data?tenantId=${tenantId}`),
+        fetch(`/api/financial/chart-of-accounts?tenantId=${tenantId}`)
+      ]);
+
+      if (resFin.ok) {
+        const json = await resFin.json();
         setReceivables(json.receivables || []);
         setBankAccounts(json.bankAccounts || []);
         setCompanyName(json.tenant?.trade_name || '');
         if (json.bankAccounts && json.bankAccounts.length > 0) {
           setSelectedBankId(json.bankAccounts[0].id);
+          setNewBankAccountId(json.bankAccounts[0].id);
+        }
+      }
+
+      if (resCat.ok) {
+        const catJson = await resCat.json();
+        const activeEntradas = (catJson.categories || []).filter(
+          (c: CategoryItem) => c.flow_type === 'ENTRADA' && c.is_active
+        );
+        setCategories(activeEntradas);
+        if (activeEntradas.length > 0) {
+          setNewCategoryId(activeEntradas[0].id);
         }
       }
     } catch (err) {
@@ -84,14 +124,15 @@ function ContasAReceberContent() {
 
   useEffect(() => {
     loadData();
-  }, [tenantId, email]);
+  }, [tenantId]);
 
+  // Lista filtrada
   const filteredReceivables = useMemo(() => {
     return receivables.filter((item) => {
       const matchesSearch = 
         item.customer_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (item.description && item.description.toLowerCase().includes(searchTerm.toLowerCase())) ||
         (item.document_number && item.document_number.toLowerCase().includes(searchTerm.toLowerCase())) ||
+        (item.description && item.description.toLowerCase().includes(searchTerm.toLowerCase())) ||
         (item.category_name && item.category_name.toLowerCase().includes(searchTerm.toLowerCase()));
       
       const matchesStatus = statusFilter === 'TODOS' || item.status === statusFilter;
@@ -100,9 +141,10 @@ function ContasAReceberContent() {
     });
   }, [receivables, searchTerm, statusFilter]);
 
+  // Totais
   const totalGeral = filteredReceivables.reduce((acc, curr) => acc + Number(curr.expected_amount), 0);
-  const totalPendente = filteredReceivables.filter(r => r.status === 'PENDENTE' || r.status === 'VENCIDO').reduce((acc, curr) => acc + Number(curr.expected_amount), 0);
-  const totalRecebido = filteredReceivables.filter(r => r.status === 'RECEBIDO').reduce((acc, curr) => acc + Number(curr.received_amount || curr.expected_amount), 0);
+  const totalPendente = filteredReceivables.filter(p => p.status === 'PENDENTE' || p.status === 'VENCIDO').reduce((acc, curr) => acc + Number(curr.expected_amount), 0);
+  const totalRecebido = filteredReceivables.filter(p => p.status === 'RECEBIDO').reduce((acc, curr) => acc + Number(curr.received_amount || curr.expected_amount), 0);
 
   const handleOpenBaixa = (item: ReceivableItem) => {
     if (isReadOnly) return;
@@ -114,7 +156,7 @@ function ContasAReceberContent() {
 
   const handleConfirmBaixa = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedReceivable) return;
+    if (!selectedReceivable || isReadOnly) return;
 
     setIsSubmittingBaixa(true);
     try {
@@ -142,9 +184,68 @@ function ContasAReceberContent() {
       }
     } catch (err) {
       console.error(err);
-      alert('Erro de conexão ao liquidar recebimento.');
+      alert('Erro de conexão ao baixar o título.');
     } finally {
       setIsSubmittingBaixa(false);
+    }
+  };
+
+  // Abrir Modal de Novo Título
+  const handleOpenCreateModal = () => {
+    setNewCustomerName('');
+    setNewDocumentNumber('');
+    setNewDescription('');
+    setNewExpectedAmount('');
+    setNewDueDate(new Date().toISOString().split('T')[0]);
+    setNewCompetenceDate(new Date().toISOString().split('T')[0]);
+    setCreateErrorMsg('');
+    setIsCreateModalOpen(true);
+  };
+
+  // Submeter Criação de Novo Título
+  const handleConfirmCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenantId) return;
+
+    if (!newCustomerName.trim() || !newExpectedAmount || !newDueDate) {
+      setCreateErrorMsg('Preencha os campos obrigatórios (Cliente, Valor e Vencimento).');
+      return;
+    }
+
+    setIsSubmittingCreate(true);
+    setCreateErrorMsg('');
+
+    try {
+      const res = await fetch('/api/financial/receber/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tenantId,
+          customerName: newCustomerName,
+          documentNumber: newDocumentNumber,
+          description: newDescription,
+          expectedAmount: Number(newExpectedAmount),
+          dueDate: newDueDate,
+          competenceDate: newCompetenceDate,
+          chartOfAccountId: newCategoryId || null,
+          bankAccountId: newBankAccountId || null,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setCreateErrorMsg(data.message || 'Erro ao criar título a receber.');
+        setIsSubmittingCreate(false);
+        return;
+      }
+
+      setIsCreateModalOpen(false);
+      await loadData();
+    } catch (err) {
+      console.error(err);
+      setCreateErrorMsg('Erro de conexão ao cadastrar título.');
+    } finally {
+      setIsSubmittingCreate(false);
     }
   };
 
@@ -155,22 +256,32 @@ function ContasAReceberContent() {
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">
             <Building2 className="h-4 w-4" />
-            <span>Empresa: {companyName || 'Carregando...'}</span>
+            <span>Empresa: {companyName || selectedTenant?.trade_name || 'Carregando...'}</span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
-            Contas a Receber Futura
+            Contas a Receber
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Previsão de receitas, contratos e liquidação bancária vinculados à sua empresa.
+            Visualização exclusiva de receitas e clientes da sua empresa autenticada.
           </p>
         </div>
 
-        {isReadOnly && (
-          <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/20 px-3.5 py-2 text-xs text-amber-300">
-            <Lock className="h-4 w-4" />
-            <span>Modo Consulta ({currentRole}) - Edição Bloqueada</span>
-          </div>
-        )}
+        <div className="flex items-center gap-3">
+          {isReadOnly ? (
+            <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/20 px-3.5 py-2 text-xs text-amber-300">
+              <Lock className="h-4 w-4" />
+              <span>Modo Consulta ({currentRole}) - Edição Bloqueada</span>
+            </div>
+          ) : (
+            <button
+              onClick={handleOpenCreateModal}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-emerald-600/20 hover:bg-emerald-500 transition-all active:scale-[0.98]"
+            >
+              <Plus className="h-4 w-4" />
+              <span>+ Novo Título a Receber</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Cards de Resumo */}
@@ -183,14 +294,14 @@ function ContasAReceberContent() {
         </div>
 
         <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-4">
-          <div className="text-xs text-amber-300 font-medium">Previsão em Aberto</div>
+          <div className="text-xs text-amber-300 font-medium">Pendente / A Vencer</div>
           <div className="text-xl font-bold text-amber-400 mt-1 font-mono">
             R$ {totalPendente.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
           </div>
         </div>
 
         <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-4">
-          <div className="text-xs text-emerald-300 font-medium">Recebido / Em Caixa</div>
+          <div className="text-xs text-emerald-300 font-medium">Liquidado / Recebido</div>
           <div className="text-xl font-bold text-emerald-400 mt-1 font-mono">
             R$ {totalRecebido.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
           </div>
@@ -203,7 +314,7 @@ function ContasAReceberContent() {
           <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
           <input
             type="text"
-            placeholder="Filtrar por cliente, proposta, NF ou plano de contas..."
+            placeholder="Filtrar por cliente, documento, descrição ou plano de contas..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full rounded-xl border border-slate-800 bg-slate-950/60 pl-9 pr-4 py-2.5 text-xs text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
@@ -235,77 +346,85 @@ function ContasAReceberContent() {
             <thead className="bg-slate-950/80 text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
               <tr>
                 <th className="py-3 px-4">Cliente / Sacado</th>
-                <th className="py-3 px-4">Documento / Proposta</th>
                 <th className="py-3 px-4">Plano de Contas</th>
+                <th className="py-3 px-4">Doc / Ref</th>
                 <th className="py-3 px-4">Vencimento</th>
                 <th className="py-3 px-4 text-right">Valor Previsto</th>
                 <th className="py-3 px-4 text-center">Status</th>
-                <th className="py-3 px-4 text-center">Ação / Conciliação</th>
+                <th className="py-3 px-4 text-right">Ação</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
-                    <RefreshCw className="h-5 w-5 animate-spin mx-auto mb-2 text-emerald-400" />
-                    Carregando contas a receber da empresa...
+                  <td colSpan={7} className="text-center py-12 text-slate-500">
+                    <div className="flex items-center justify-center gap-2">
+                      <RefreshCw className="h-4 w-4 animate-spin text-emerald-500" />
+                      <span>Carregando títulos a receber da empresa...</span>
+                    </div>
                   </td>
                 </tr>
               ) : filteredReceivables.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-500">
-                    Nenhum recebível encontrado para esta empresa com os filtros aplicados.
+                  <td colSpan={7} className="text-center py-12 text-slate-500">
+                    Nenhum título a receber encontrado com os filtros selecionados.
                   </td>
                 </tr>
               ) : (
                 filteredReceivables.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-800/30 transition-colors">
-                    <td className="py-3.5 px-4 font-semibold text-white">
-                      <div>{item.customer_name}</div>
-                      <div className="text-[11px] font-normal text-slate-400">{item.description}</div>
+                  <tr key={item.id} className="hover:bg-slate-800/40 transition-colors">
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-white">{item.customer_name}</div>
+                      {item.description && (
+                        <div className="text-[11px] text-slate-400 truncate max-w-xs">{item.description}</div>
+                      )}
                     </td>
-                    <td className="py-3.5 px-4 font-mono text-[11px] text-slate-300">
+                    <td className="py-3 px-4">
+                      <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300 border border-slate-700">
+                        <BookOpen className="h-3 w-3 text-emerald-400" />
+                        {item.category_name || 'Receitas de Vendas'}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-slate-300 font-mono">
                       {item.document_number || '-'}
                     </td>
-                    <td className="py-3.5 px-4 text-slate-300 font-mono text-[11px]">
-                      {item.category_name || '-'}
+                    <td className="py-3 px-4 text-slate-300 font-mono">
+                      {new Date(item.due_date).toLocaleDateString('pt-BR')}
                     </td>
-                    <td className="py-3.5 px-4 font-medium">
-                      <span className={item.status === 'VENCIDO' ? 'text-red-400 font-bold' : 'text-slate-300'}>
-                        {item.due_date}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4 text-right font-mono font-semibold text-white">
+                    <td className="py-3 px-4 text-right font-mono font-bold text-white">
                       R$ {Number(item.expected_amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="py-3.5 px-4 text-center">
-                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                        item.status === 'RECEBIDO'
-                          ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                          : item.status === 'VENCIDO'
-                          ? 'bg-red-500/10 text-red-400 border border-red-500/20'
-                          : 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
-                      }`}>
-                        {item.status === 'RECEBIDO' ? <CheckCircle className="h-3 w-3" /> : item.status === 'VENCIDO' ? <AlertTriangle className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
-                        {item.status}
-                      </span>
+                    <td className="py-3 px-4 text-center">
+                      {item.status === 'RECEBIDO' ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 text-[10px] font-bold text-emerald-400">
+                          <CheckCircle className="h-3 w-3" />
+                          RECEBIDO
+                        </span>
+                      ) : item.status === 'VENCIDO' ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 border border-rose-500/20 px-2.5 py-1 text-[10px] font-bold text-rose-400">
+                          <AlertTriangle className="h-3 w-3" />
+                          VENCIDO
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 text-[10px] font-bold text-amber-400">
+                          <Clock className="h-3 w-3" />
+                          A VENCER
+                        </span>
+                      )}
                     </td>
-                    <td className="py-3.5 px-4 text-center">
+                    <td className="py-3 px-4 text-right">
                       {item.status === 'RECEBIDO' ? (
                         <span className="text-[11px] text-emerald-400 font-medium">
-                          Conciliado ({item.bank_name || 'Conta'})
-                        </span>
-                      ) : isReadOnly ? (
-                        <span className="text-[11px] text-slate-500 cursor-not-allowed">
-                          Somente Leitura
+                          Conciliado
                         </span>
                       ) : (
                         <button
                           onClick={() => handleOpenBaixa(item)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/30 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 hover:text-white transition-colors"
+                          disabled={isReadOnly}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/30 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 hover:text-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
                         >
                           <CheckCircle className="h-3.5 w-3.5" />
-                          <span>Baixar & Conciliar</span>
+                          <span>Receber & Conciliar</span>
                         </button>
                       )}
                     </td>
@@ -316,6 +435,157 @@ function ContasAReceberContent() {
           </table>
         </div>
       </div>
+
+      {/* Modal de Criação de Novo Título a Receber */}
+      {isCreateModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <Plus className="h-5 w-5 text-emerald-400" />
+                <h3 className="text-base font-bold text-white">Novo Título a Receber</h3>
+              </div>
+              <button 
+                onClick={() => setIsCreateModalOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {createErrorMsg && (
+              <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-xs text-rose-300">
+                {createErrorMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmCreate} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Cliente / Sacado *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Cliente Alpha Ltda, Consumidor Final"
+                  value={newCustomerName}
+                  onChange={(e) => setNewCustomerName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Número do Documento / NF</label>
+                  <input
+                    type="text"
+                    placeholder="Ex: NF-10492"
+                    value={newDocumentNumber}
+                    onChange={(e) => setNewDocumentNumber(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Valor Previsto (R$) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    placeholder="0.00"
+                    value={newExpectedAmount}
+                    onChange={(e) => setNewExpectedAmount(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm font-mono font-bold text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Descrição</label>
+                <input
+                  type="text"
+                  placeholder="Ex: Prestação de serviços de consultoria - Etapa 1"
+                  value={newDescription}
+                  onChange={(e) => setNewDescription(e.target.value)}
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Data de Vencimento *</label>
+                  <input
+                    type="date"
+                    required
+                    value={newDueDate}
+                    onChange={(e) => setNewDueDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Data de Competência</label>
+                  <input
+                    type="date"
+                    value={newCompetenceDate}
+                    onChange={(e) => setNewCompetenceDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Conta Bancária de Destino</label>
+                  <select
+                    value={newBankAccountId}
+                    onChange={(e) => setNewBankAccountId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="">(Sem conta vinculada)</option>
+                    {bankAccounts.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.bank_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Plano de Contas *</label>
+                  <select
+                    value={newCategoryId}
+                    onChange={(e) => setNewCategoryId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="">(Selecione a categoria de receita)</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        [{c.code}] {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateModalOpen(false)}
+                  className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingCreate}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 shadow-md shadow-emerald-600/30 disabled:opacity-50"
+                >
+                  {isSubmittingCreate ? 'Salvando...' : 'Cadastrar Título a Receber'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal de Liquidação & Conciliação Automática */}
       {selectedReceivable && (
@@ -337,22 +607,22 @@ function ContasAReceberContent() {
             {isSuccessModal ? (
               <div className="p-6 text-center space-y-2">
                 <CheckCircle className="h-12 w-12 text-emerald-400 mx-auto" />
-                <h4 className="text-lg font-bold text-white">Recebimento Conciliado com Sucesso!</h4>
+                <h4 className="text-lg font-bold text-white">Recebimento Efetuado com Sucesso!</h4>
                 <p className="text-xs text-slate-300">
-                  O lançamento de crédito foi registrado no Fluxo de Caixa e o saldo da conta bancária foi creditado.
+                  O lançamento de crédito foi registrado no Fluxo de Caixa e o saldo bancário da empresa foi creditado.
                 </p>
               </div>
             ) : (
               <form onSubmit={handleConfirmBaixa} className="space-y-4">
                 <div className="rounded-xl bg-slate-950 p-4 border border-slate-800 text-xs space-y-1">
                   <div className="text-slate-400">Cliente: <strong className="text-white">{selectedReceivable.customer_name}</strong></div>
-                  <div className="text-slate-400">Doc/Proposta: <span className="text-slate-300">{selectedReceivable.document_number}</span></div>
-                  <div className="text-slate-400">Valor Esperado: <strong className="text-emerald-400">R$ {Number(selectedReceivable.expected_amount).toFixed(2)}</strong></div>
+                  <div className="text-slate-400">Documento: <span className="text-slate-300">{selectedReceivable.document_number || 'N/A'}</span></div>
+                  <div className="text-slate-400">Valor Previsto: <strong className="text-emerald-400">R$ {Number(selectedReceivable.expected_amount).toFixed(2)}</strong></div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">Conta Bancária de Destino</label>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">Conta Bancária de Entrada</label>
                     <select
                       value={selectedBankId}
                       onChange={(e) => setSelectedBankId(e.target.value)}

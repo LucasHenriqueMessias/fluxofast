@@ -1,24 +1,17 @@
 'use client';
 
 import React, { useState, useEffect, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
 import { 
   Building2,
   TrendingUp, 
   TrendingDown, 
-  DollarSign, 
   Scale, 
-  BarChart3, 
-  FileSpreadsheet,
   RefreshCw
 } from 'lucide-react';
-import { UserRole } from '@fluxofast/types';
+import { useSession } from '@/lib/SessionContext';
 
 function DREContent() {
-  const searchParams = useSearchParams();
-  const currentRole = (searchParams.get('role') as UserRole) || 'CLIENTE';
-  const tenantId = searchParams.get('tenantId') || '11111111-1111-1111-1111-111111111111';
-  const email = searchParams.get('email') || '';
+  const { selectedTenantId: tenantId, selectedTenant } = useSession();
 
   const [companyName, setCompanyName] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
@@ -27,9 +20,10 @@ function DREContent() {
 
   useEffect(() => {
     async function loadData() {
+      if (!tenantId) return;
       setLoading(true);
       try {
-        const res = await fetch(`/api/financial/data?tenantId=${tenantId}&email=${encodeURIComponent(email)}`);
+        const res = await fetch(`/api/financial/data?tenantId=${tenantId}`);
         if (res.ok) {
           const json = await res.json();
           setCompanyName(json.tenant?.trade_name || '');
@@ -44,7 +38,7 @@ function DREContent() {
     }
 
     loadData();
-  }, [tenantId, email]);
+  }, [tenantId]);
 
   const receitaBruta = Number(metrics.totalInflow || 0);
   const deducoes = receitaBruta * 0.06; // Estimativa Simples Nacional (6%)
@@ -72,7 +66,7 @@ function DREContent() {
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">
             <Building2 className="h-4 w-4" />
-            <span>Empresa: {companyName || 'Carregando...'}</span>
+            <span>Empresa: {companyName || selectedTenant?.trade_name || 'Carregando...'}</span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
             Demonstrativo de Resultado do Exercício (DRE / DFC)
@@ -123,7 +117,7 @@ function DREContent() {
       <div className="rounded-2xl border border-slate-800 bg-slate-900/60 overflow-hidden shadow-xl">
         <div className="p-4 border-b border-slate-800/80 bg-slate-950/60 flex items-center justify-between">
           <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-            Estrutura Gerencial de DRE ({companyName})
+            Estrutura Gerencial de DRE ({companyName || selectedTenant?.trade_name})
           </span>
           <span className="text-xs text-slate-400 font-mono">
             Lançamentos Conciliados: {cashFlowEntries.length}

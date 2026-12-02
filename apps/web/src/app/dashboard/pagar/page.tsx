@@ -12,9 +12,11 @@ import {
   Lock,
   Building2,
   RefreshCw,
-  Filter
+  Filter,
+  Plus,
+  BookOpen
 } from 'lucide-react';
-import { UserRole } from '@fluxofast/types';
+import { useSession } from '@/lib/SessionContext';
 
 interface PayableItem {
   id: string;
@@ -35,17 +37,24 @@ interface BankAccount {
   current_balance: string | number;
 }
 
+interface CategoryItem {
+  id: string;
+  code: string;
+  name: string;
+  flow_type: string;
+  dre_group: string;
+  is_active: boolean;
+}
+
 function ContasAPagarContent() {
   const searchParams = useSearchParams();
-  const currentRole = (searchParams.get('role') as UserRole) || 'CLIENTE';
-  const tenantId = searchParams.get('tenantId') || '11111111-1111-1111-1111-111111111111';
-  const email = searchParams.get('email') || '';
   const initialStatusFilter = searchParams.get('status') || 'TODOS';
 
-  const isReadOnly = currentRole === 'CONSULTOR' || currentRole === 'GESTOR';
+  const { role: currentRole, selectedTenantId: tenantId, isReadOnly, selectedTenant } = useSession();
 
   const [payables, setPayables] = useState<PayableItem[]>([]);
   const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([]);
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
   const [companyName, setCompanyName] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
 
@@ -61,18 +70,47 @@ function ContasAPagarContent() {
   const [isSubmittingBaixa, setIsSubmittingBaixa] = useState(false);
   const [isSuccessModal, setIsSuccessModal] = useState(false);
 
-  // Carrega dados específicos do Tenant
+  // Modal de Criação de Novo Título
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [newSupplierName, setNewSupplierName] = useState('');
+  const [newDescription, setNewDescription] = useState('');
+  const [newOriginalAmount, setNewOriginalAmount] = useState('');
+  const [newDueDate, setNewDueDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newCompetenceDate, setNewCompetenceDate] = useState(new Date().toISOString().split('T')[0]);
+  const [newCategoryId, setNewCategoryId] = useState('');
+  const [newBankAccountId, setNewBankAccountId] = useState('');
+  const [isSubmittingCreate, setIsSubmittingCreate] = useState(false);
+  const [createErrorMsg, setCreateErrorMsg] = useState('');
+
+  // Carrega dados específicos do Tenant da Sessão
   const loadData = async () => {
+    if (!tenantId) return;
     setLoading(true);
     try {
-      const res = await fetch(`/api/financial/data?tenantId=${tenantId}&email=${encodeURIComponent(email)}`);
-      if (res.ok) {
-        const json = await res.json();
+      const [resFin, resCat] = await Promise.all([
+        fetch(`/api/financial/data?tenantId=${tenantId}`),
+        fetch(`/api/financial/chart-of-accounts?tenantId=${tenantId}`)
+      ]);
+
+      if (resFin.ok) {
+        const json = await resFin.json();
         setPayables(json.payables || []);
         setBankAccounts(json.bankAccounts || []);
         setCompanyName(json.tenant?.trade_name || '');
         if (json.bankAccounts && json.bankAccounts.length > 0) {
           setSelectedBankId(json.bankAccounts[0].id);
+          setNewBankAccountId(json.bankAccounts[0].id);
+        }
+      }
+
+      if (resCat.ok) {
+        const catJson = await resCat.json();
+        const activeSaidas = (catJson.categories || []).filter(
+          (c: CategoryItem) => c.flow_type === 'SAIDA' && c.is_active
+        );
+        setCategories(activeSaidas);
+        if (activeSaidas.length > 0) {
+          setNewCategoryId(activeSaidas[0].id);
         }
       }
     } catch (err) {
@@ -84,7 +122,7 @@ function ContasAPagarContent() {
 
   useEffect(() => {
     loadData();
-  }, [tenantId, email]);
+  }, [tenantId]);
 
   // Lista filtrada
   const filteredPayables = useMemo(() => {
@@ -115,7 +153,7 @@ function ContasAPagarContent() {
 
   const handleConfirmBaixa = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPayable) return;
+    if (!selectedPayable || isReadOnly) return;
 
     setIsSubmittingBaixa(true);
     try {
@@ -149,6 +187,63 @@ function ContasAPagarContent() {
     }
   };
 
+  // Abrir Modal de Novo Título
+  const handleOpenCreateModal = () => {
+    setNewSupplierName('');
+    setNewDescription('');
+    setNewOriginalAmount('');
+    setNewDueDate(new Date().toISOString().split('T')[0]);
+    setNewCompetenceDate(new Date().toISOString().split('T')[0]);
+    setCreateErrorMsg('');
+    setIsCreateModalOpen(true);
+  };
+
+  // Submeter Criação de Novo Título
+  const handleConfirmCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenantId) return;
+
+    if (!newSupplierName.trim() || !newOriginalAmount || !newDueDate) {
+      setCreateErrorMsg('Preencha os campos obrigatórios (Fornecedor, Valor e Vencimento).');
+      return;
+    }
+
+    setIsSubmittingCreate(true);
+    setCreateErrorMsg('');
+
+    try {
+      const res = await fetch('/api/financial/pagar/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tenantId,
+          supplierName: newSupplierName,
+          description: newDescription,
+          originalAmount: Number(newOriginalAmount),
+          dueDate: newDueDate,
+          competenceDate: newCompetenceDate,
+          chartOfAccountId: newCategoryId || null,
+          bankAccountId: newBankAccountId || null,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setCreateErrorMsg(data.message || 'Erro ao criar título a pagar.');
+        setIsSubmittingCreate(false);
+        return;
+      }
+
+      setIsCreateModalOpen(false);
+      await loadData();
+    } catch (err) {
+      console.error(err);
+      setCreateErrorMsg('Erro de conexão ao cadastrar título.');
+    } finally {
+      setIsSubmittingCreate(false);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Header */}
@@ -156,22 +251,32 @@ function ContasAPagarContent() {
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">
             <Building2 className="h-4 w-4" />
-            <span>Empresa: {companyName || 'Carregando...'}</span>
+            <span>Empresa: {companyName || selectedTenant?.trade_name || 'Carregando...'}</span>
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-white">
             Contas a Pagar
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Visualização exclusiva de despesas e fornecedores vinculados à sua empresa.
+            Visualização exclusiva de despesas e fornecedores vinculados à sua empresa autenticada.
           </p>
         </div>
 
-        {isReadOnly && (
-          <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/20 px-3.5 py-2 text-xs text-amber-300">
-            <Lock className="h-4 w-4" />
-            <span>Modo Consulta ({currentRole}) - Edição Bloqueada</span>
-          </div>
-        )}
+        <div className="flex items-center gap-3">
+          {isReadOnly ? (
+            <div className="flex items-center gap-2 rounded-xl bg-amber-500/10 border border-amber-500/20 px-3.5 py-2 text-xs text-amber-300">
+              <Lock className="h-4 w-4" />
+              <span>Modo Consulta ({currentRole}) - Edição Bloqueada</span>
+            </div>
+          ) : (
+            <button
+              onClick={handleOpenCreateModal}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-emerald-600/20 hover:bg-emerald-500 transition-all active:scale-[0.98]"
+            >
+              <Plus className="h-4 w-4" />
+              <span>+ Novo Título a Pagar</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Cards de Resumo */}
@@ -241,69 +346,77 @@ function ContasAPagarContent() {
                 <th className="py-3 px-4">Vencimento</th>
                 <th className="py-3 px-4 text-right">Valor Original</th>
                 <th className="py-3 px-4 text-center">Status</th>
-                <th className="py-3 px-4 text-center">Ação / Conciliação</th>
+                <th className="py-3 px-4 text-right">Ação</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
-                    <RefreshCw className="h-5 w-5 animate-spin mx-auto mb-2 text-emerald-400" />
-                    Carregando contas a pagar da empresa...
+                  <td colSpan={7} className="text-center py-12 text-slate-500">
+                    <div className="flex items-center justify-center gap-2">
+                      <RefreshCw className="h-4 w-4 animate-spin text-emerald-500" />
+                      <span>Carregando títulos a pagar da empresa...</span>
+                    </div>
                   </td>
                 </tr>
               ) : filteredPayables.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-500">
-                    Nenhum título encontrado para esta empresa com os filtros aplicados.
+                  <td colSpan={7} className="text-center py-12 text-slate-500">
+                    Nenhum título a pagar encontrado com os filtros selecionados.
                   </td>
                 </tr>
               ) : (
                 filteredPayables.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-800/30 transition-colors">
-                    <td className="py-3.5 px-4 font-semibold text-white">
-                      <div>{item.supplier_name}</div>
-                      <div className="text-[11px] font-normal text-slate-400">{item.description}</div>
+                  <tr key={item.id} className="hover:bg-slate-800/40 transition-colors">
+                    <td className="py-3 px-4">
+                      <div className="font-semibold text-white">{item.supplier_name}</div>
+                      {item.description && (
+                        <div className="text-[11px] text-slate-400 truncate max-w-xs">{item.description}</div>
+                      )}
                     </td>
-                    <td className="py-3.5 px-4 text-slate-300 font-mono text-[11px]">
-                      {item.category_name || '-'}
-                    </td>
-                    <td className="py-3.5 px-4 text-slate-400">
-                      {item.competence_date}
-                    </td>
-                    <td className="py-3.5 px-4 font-medium">
-                      <span className={item.status === 'VENCIDO' ? 'text-red-400 font-bold' : 'text-slate-300'}>
-                        {item.due_date}
+                    <td className="py-3 px-4">
+                      <span className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300 border border-slate-700">
+                        <BookOpen className="h-3 w-3 text-slate-400" />
+                        {item.category_name || 'Despesas Gerais'}
                       </span>
                     </td>
-                    <td className="py-3.5 px-4 text-right font-mono font-semibold text-white">
+                    <td className="py-3 px-4 text-slate-300 font-mono">
+                      {item.competence_date ? new Date(item.competence_date).toLocaleDateString('pt-BR') : '-'}
+                    </td>
+                    <td className="py-3 px-4 text-slate-300 font-mono">
+                      {new Date(item.due_date).toLocaleDateString('pt-BR')}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono font-bold text-white">
                       R$ {Number(item.original_amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                     </td>
-                    <td className="py-3.5 px-4 text-center">
-                      <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                        item.status === 'PAGO'
-                          ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                          : item.status === 'VENCIDO'
-                          ? 'bg-red-500/10 text-red-400 border border-red-500/20'
-                          : 'bg-amber-500/10 text-amber-300 border border-amber-500/20'
-                      }`}>
-                        {item.status === 'PAGO' ? <CheckCircle className="h-3 w-3" /> : item.status === 'VENCIDO' ? <AlertTriangle className="h-3 w-3" /> : <Clock className="h-3 w-3" />}
-                        {item.status}
-                      </span>
+                    <td className="py-3 px-4 text-center">
+                      {item.status === 'PAGO' ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 text-[10px] font-bold text-emerald-400">
+                          <CheckCircle className="h-3 w-3" />
+                          PAGO
+                        </span>
+                      ) : item.status === 'VENCIDO' ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 border border-rose-500/20 px-2.5 py-1 text-[10px] font-bold text-rose-400">
+                          <AlertTriangle className="h-3 w-3" />
+                          VENCIDO
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 text-[10px] font-bold text-amber-400">
+                          <Clock className="h-3 w-3" />
+                          A VENCER
+                        </span>
+                      )}
                     </td>
-                    <td className="py-3.5 px-4 text-center">
+                    <td className="py-3 px-4 text-right">
                       {item.status === 'PAGO' ? (
                         <span className="text-[11px] text-emerald-400 font-medium">
-                          Conciliado ({item.bank_name || 'Conta'})
-                        </span>
-                      ) : isReadOnly ? (
-                        <span className="text-[11px] text-slate-500 cursor-not-allowed">
-                          Somente Leitura
+                          Conciliado
                         </span>
                       ) : (
                         <button
                           onClick={() => handleOpenBaixa(item)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/30 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 hover:text-white transition-colors"
+                          disabled={isReadOnly}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 border border-emerald-500/30 px-3 py-1.5 text-[11px] font-semibold text-emerald-300 hover:text-white transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
                         >
                           <CheckCircle className="h-3.5 w-3.5" />
                           <span>Baixar & Conciliar</span>
@@ -317,6 +430,150 @@ function ContasAPagarContent() {
           </table>
         </div>
       </div>
+
+      {/* Modal de Criação de Novo Título a Pagar */}
+      {isCreateModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <Plus className="h-5 w-5 text-emerald-400" />
+                <h3 className="text-base font-bold text-white">Novo Título a Pagar</h3>
+              </div>
+              <button 
+                onClick={() => setIsCreateModalOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {createErrorMsg && (
+              <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-xs text-rose-300">
+                {createErrorMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmCreate} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Fornecedor / Favorecido *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Companhia de Energia Elétrica, Fornecedor X"
+                  value={newSupplierName}
+                  onChange={(e) => setNewSupplierName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Descrição do Lançamento</label>
+                <input
+                  type="text"
+                  placeholder="Ex: Fatura referente ao mês de Outubro"
+                  value={newDescription}
+                  onChange={(e) => setNewDescription(e.target.value)}
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Valor Original (R$) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    placeholder="0.00"
+                    value={newOriginalAmount}
+                    onChange={(e) => setNewOriginalAmount(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm font-mono font-bold text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Data de Vencimento *</label>
+                  <input
+                    type="date"
+                    required
+                    value={newDueDate}
+                    onChange={(e) => setNewDueDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Data de Competência</label>
+                  <input
+                    type="date"
+                    value={newCompetenceDate}
+                    onChange={(e) => setNewCompetenceDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1">Conta Bancária Prevista</label>
+                  <select
+                    value={newBankAccountId}
+                    onChange={(e) => setNewBankAccountId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                  >
+                    <option value="">(Sem conta vinculada)</option>
+                    {bankAccounts.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.bank_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1 flex items-center justify-between">
+                  <span>Categoria / Plano de Contas Dinâmico *</span>
+                  <span className="text-[10px] text-emerald-400">Classificação DRE Automática</span>
+                </label>
+                <select
+                  value={newCategoryId}
+                  onChange={(e) => setNewCategoryId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-white focus:border-emerald-500 focus:outline-none"
+                >
+                  <option value="">(Selecione a categoria do plano de contas)</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      [{c.code}] {c.name} — ({c.dre_group})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Categorias parametrizadas pelo Consultor da sua empresa conforme a estrutura financeira oficial.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsCreateModalOpen(false)}
+                  className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingCreate}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 shadow-md shadow-emerald-600/30 disabled:opacity-50"
+                >
+                  {isSubmittingCreate ? 'Salvando...' : 'Cadastrar Título a Pagar'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal de Liquidação & Conciliação Automática */}
       {selectedPayable && (

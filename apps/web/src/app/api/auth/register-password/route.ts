@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDbPool } from '@/lib/db';
+import { hashPassword, createSessionToken, setSessionCookie } from '@/lib/auth';
 
 export async function POST(request: NextRequest) {
   try {
@@ -28,26 +29,86 @@ export async function POST(request: NextRequest) {
     }
 
     const pool = getDbPool();
-    const result = await pool.query(
-      'SELECT public.set_first_access_password($1, $2) AS result',
-      [email.trim().toLowerCase(), password]
+    const normalizedEmail = email.trim().toLowerCase();
+
+    // 1. Verifica Whitelist
+    const allowedRes = await pool.query(
+      'SELECT id, email, full_name, role, tenant_id FROM public.allowed_users WHERE LOWER(email) = $1',
+      [normalizedEmail]
     );
 
-    const data = result.rows[0]?.result;
-
-    if (!data || !data.success) {
+    if (allowedRes.rows.length === 0) {
       return NextResponse.json(
-        { success: false, message: 'Falha ao registrar senha no banco de dados.' },
-        { status: 400 }
+        { success: false, message: 'Acesso negado: Este e-mail não foi autorizado na Whitelist.' },
+        { status: 403 }
       );
     }
 
-    return NextResponse.json(data);
+    const allowed = allowedRes.rows[0];
+
+    // 2. Gera hash criptográfico com Salt único e 12 rounds de custo (Bcrypt)
+    const secureHash = await hashPassword(password);
+
+    // 3. Atualiza ou cria em auth.users com o hash bcrypt
+    const userRes = await pool.query(
+      'SELECT id FROM auth.users WHERE LOWER(email) = $1',
+      [normalizedEmail]
+    );
+
+    let userId: string;
+
+    if (userRes.rows.length > 0) {
+      userId = userRes.rows[0].id;
+      await pool.query(
+        `UPDATE auth.users
+         SET password_hash = $1,
+             first_access_completed = true,
+             last_login_at = NOW()
+         WHERE id = $2`,
+        [secureHash, userId]
+      );
+    } else {
+      userId = allowed.id;
+      await pool.query(
+        `INSERT INTO auth.users (id, email, password_hash, first_access_completed, last_login_at)
+         VALUES ($1, $2, $3, true, NOW())`,
+        [userId, allowed.email, secureHash]
+      );
+    }
+
+    // 4. Carrega o perfil definitivo
+    const profileRes = await pool.query(
+      'SELECT id, email, full_name, role, tenant_id FROM public.profiles WHERE id = $1',
+      [userId]
+    );
+
+    const userProfile = profileRes.rows[0] || allowed;
+
+    const sessionUser = {
+      id: userProfile.id,
+      email: userProfile.email,
+      full_name: userProfile.full_name,
+      role: userProfile.role,
+      tenant_id: userProfile.tenant_id,
+    };
+
+    // 5. Gera token de sessão assinado (JWT)
+    const token = await createSessionToken(sessionUser);
+
+    const response = NextResponse.json({
+      success: true,
+      user: sessionUser,
+      message: 'Senha cadastrada com sucesso e sessão criptográfica iniciada.',
+    });
+
+    // 6. Define cookie HttpOnly imune a adulteração de URL
+    setSessionCookie(response, token);
+
+    return response;
   } catch (error: any) {
     console.error('Erro ao cadastrar senha de primeiro acesso:', error);
-    const message = error.message || 'Erro ao processar criação de senha.';
     return NextResponse.json(
-      { success: false, message },
+      { success: false, message: error.message || 'Erro ao processar criação de senha.' },
       { status: 400 }
     );
   }
